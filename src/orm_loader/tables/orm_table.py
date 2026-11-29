@@ -3,6 +3,7 @@ from typing import Any
 
 import sqlalchemy as sa
 import sqlalchemy.orm as so
+from oa_configurator import table_of
 from sqlalchemy.exc import NoInspectionAvailable
 
 from .allocators import IdAllocator
@@ -17,7 +18,7 @@ ORMTableBase
 Lightweight structural utilities for SQLAlchemy ORM-mapped tables.
 
 This module provides the ORMTableBase mixin, which supplies:
-- mapper access
+- mapper and table access
 - primary key introspection
 - column inspection
 - required-field detection
@@ -69,6 +70,28 @@ class ORMTableBase:
             return sa.inspect(cls)
         except NoInspectionAvailable:
             raise TypeError(f"{cls.__name__} is not a mapped ORM class")
+
+    @classmethod
+    def table_for(cls: type[Any]) -> sa.Table:
+        """
+        Return the table this ORM class is mapped to.
+
+        SQLAlchemy types ``__table__`` as ``FromClause``. This returns the
+        same object typed as ``sqlalchemy.Table``, so ``.c``, ``.schema``
+        and ``.primary_key`` need no cast.
+
+        Returns
+        -------
+        sqlalchemy.Table
+            The table of the ORM-mapped class.
+
+        Raises
+        ------
+        TypeError
+            If the class is not mapped to a single table, for example when
+            it is unmapped or mapped to a join.
+        """
+        return table_of(cls)
 
     @classmethod
     def pk_columns(cls) -> list[sa.ColumnElement[Any]]:
