@@ -609,16 +609,54 @@ def test_explicit_drop_rebuild_on_sqlite_restores_index(sqlite_session, sqlite_e
     assert "ix_test_table_name" in {idx["name"] for idx in inspector.get_indexes("test_table")}
 
 
+def test_drop_rebuild_leaves_an_index_that_opts_out_of_ddl_alone(
+    sqlite_session, sqlite_engine, tmp_path
+):
+    """An index with a false ddl_if is not dropped when present and not created when absent."""
+    table = SimpleTable.__table__
+    opted_out = sa.Index("ix_test_table_opted_out", table.c.id)
+    opted_out.ddl_if(callable_=lambda *args, **kwargs: False)
+    try:
+        csv_path = tmp_path / "test_table.csv"
+        pd.DataFrame([{"id": 1, "name": "alpha"}]).to_csv(csv_path, index=False, sep="\t")
+        ddl_log = _make_ddl_tracker(sqlite_engine)
+
+        with sqlite_engine.begin() as connection:
+            connection.exec_driver_sql("CREATE INDEX ix_test_table_opted_out ON test_table (id)")
+        _SimpleTable.load_file(sqlite_session, csv_path, index_strategy="drop_rebuild")
+        sqlite_session.commit()
+
+        assert not any("ix_test_table_opted_out" in s and "DROP" in s.upper() for s in ddl_log)
+        names = {idx["name"] for idx in sa.inspect(sqlite_engine).get_indexes("test_table")}
+        assert names == {"ix_test_table_name", "ix_test_table_opted_out"}
+
+        with sqlite_engine.begin() as connection:
+            connection.exec_driver_sql("DROP INDEX ix_test_table_opted_out")
+        ddl_log.clear()
+        pd.DataFrame([{"id": 2, "name": "beta"}]).to_csv(csv_path, index=False, sep="\t")
+        _SimpleTable.load_file(sqlite_session, csv_path, index_strategy="drop_rebuild")
+        sqlite_session.commit()
+
+        assert not any("ix_test_table_opted_out" in s for s in ddl_log)
+        inspector = sa.inspect(sqlite_engine)
+        inspector.clear_cache()
+        assert {idx["name"] for idx in inspector.get_indexes("test_table")} == {
+            "ix_test_table_name"
+        }
+    finally:
+        table.indexes.discard(opted_out)
+
+
 def test_a_failed_index_rebuild_raises_after_the_merge_is_committed(
     sqlite_session, tmp_path, monkeypatch
 ):
     csv_path = tmp_path / "test_table.csv"
     pd.DataFrame([{"id": 1, "name": "alpha"}]).to_csv(csv_path, index=False, sep="\t")
 
-    def failing_create_index(index):
+    def failing_create_index(index, bind=None, checkfirst=False):
         raise sa_exc.OperationalError("CREATE INDEX", {}, Exception("disk full"))
 
-    monkeypatch.setattr(sa.schema, "CreateIndex", failing_create_index)
+    monkeypatch.setattr(sa.Index, "create", failing_create_index)
 
     with pytest.raises(IngestError, match="ix_test_table_name"):
         _SimpleTable.load_file(sqlite_session, csv_path, index_strategy="drop_rebuild")
@@ -637,7 +675,9 @@ def test_a_failed_merge_is_not_masked_by_a_failed_index_rebuild(
         csv_path, index=False, sep="\t"
     )
     monkeypatch.setattr(
-        sa.schema, "CreateIndex", lambda index: (_ for _ in ()).throw(RuntimeError("no index"))
+        sa.Index,
+        "create",
+        lambda index, bind=None, checkfirst=False: (_ for _ in ()).throw(RuntimeError("no index")),
     )
 
     with pytest.raises(sa_exc.IntegrityError):
