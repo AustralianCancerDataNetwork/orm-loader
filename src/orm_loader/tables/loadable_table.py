@@ -43,6 +43,15 @@ def _require_bind(session: so.Session, mapper: Any | None = None) -> sa.Engine |
         raise RuntimeError("Session is not bound to an engine") from exc
 
 
+def _session_connection(session: so.Session, table_cls: type[FileTableProtocol]) -> sa.Connection:
+    """Return the session's current connection for the engine that hosts *table_cls*.
+
+    The connection is valid only until the session's next commit or rollback. Call this
+    again after each one instead of keeping the result.
+    """
+    return session.connection(bind_arguments={"mapper": table_cls})
+
+
 class FileLoadableTableInterface(ORMTableBase):
     """
     Mixin for ORM tables that load from files through a staging table.
@@ -73,6 +82,9 @@ class FileLoadableTableInterface(ORMTableBase):
         """
         Manage non-primary-key indexes around a staged merge.
 
+        An index that opts out of DDL with ``Index.ddl_if`` is neither dropped nor
+        recreated.
+
         ``index_strategy`` may be ``"auto"``, ``"drop_rebuild"``, or
         ``"keep"``. The backend decides what ``"auto"`` means. At the
         moment SQLite keeps indexes by default, while PostgreSQL drops
@@ -89,7 +101,7 @@ class FileLoadableTableInterface(ORMTableBase):
         indices = list(cls.__table__.indexes) if resolved_index_strategy == "drop_rebuild" else []
 
         if indices:
-            connection = session.connection(bind_arguments={"mapper": cls})
+            connection = _session_connection(session, cls)
             inspector = sa.inspect(connection)
             schema = physical_schema_of(connection, schema_tag=cls.__table__.schema)
             existing_in_db = {
@@ -101,7 +113,7 @@ class FileLoadableTableInterface(ORMTableBase):
                 logger.info(f"Table `{table_name}`: Dropping {len(to_drop)} active indices.")
                 drop_started = perf_counter()
                 for idx in to_drop:
-                    session.execute(sa.schema.DropIndex(idx))
+                    idx.drop(bind=connection)
                 logger.info(
                     f"Table `{table_name}`: Finished dropping {len(to_drop)} active indices "
                     f"in {_format_elapsed(perf_counter() - drop_started)}."
@@ -170,7 +182,7 @@ class FileLoadableTableInterface(ORMTableBase):
         failed_indices: list[str] = []
         logger.info(f"Table `{table_name}`: Verifying/Rebuilding indices.")
         rebuild_started = perf_counter()
-        connection = session.connection(bind_arguments={"mapper": cls})
+        connection = _session_connection(session, cls)
         inspector = sa.inspect(connection)
         schema = physical_schema_of(connection, schema_tag=cls.__table__.schema)
         existing_idx_names = {
@@ -182,7 +194,7 @@ class FileLoadableTableInterface(ORMTableBase):
                 try:
                     logger.info(f"Table `{table_name}`: Restoring missing index: {idx.name}")
                     create_started = perf_counter()
-                    session.execute(sa.schema.CreateIndex(idx))
+                    idx.create(bind=_session_connection(session, cls))
                     logger.info(
                         f"Table `{table_name}`: Restored missing index `{idx.name}` in "
                         f"{_format_elapsed(perf_counter() - create_started)}."
