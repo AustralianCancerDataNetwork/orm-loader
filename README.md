@@ -112,15 +112,15 @@ Validation output is available as:
 * JSON (for CI/CD integration)
 * exit codes suitable for pipelines
 
-5. Database bootstrap helpers
+5. Database creation
 
-The library provides lightweight helpers for schema creation and bootstrapping. It does not try to replace migrations.
+Tables are created by `oa_configurator.create_db`, which also records schema revisions. `orm_loader.helpers.create_db`, `create_tables` and `bootstrap` still work and delegate to it, but are deprecated and removed in the next major release.
 
 ```python
-from orm_loader.metadata import Base
-from orm_loader.bootstrap import bootstrap
+from oa_configurator import create_db
+from orm_loader.helpers import Base
 
-bootstrap(engine, create=True)
+create_db(resolved, Base.metadata)
 ```
 
 6. Bulk-loading helpers
