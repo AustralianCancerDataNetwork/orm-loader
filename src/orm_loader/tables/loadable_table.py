@@ -54,7 +54,7 @@ def _timed(message: str | None) -> Generator[_Phase, None, None]:
     message
         Text logged at INFO level before ``in <seconds>s.``. The yielded phase
         can replace or clear it before the block ends. Nothing is logged when
-        the block raises.
+        the block raises. The record carries the caller's function and line.
 
     Yields
     ------
@@ -65,7 +65,7 @@ def _timed(message: str | None) -> Generator[_Phase, None, None]:
     phase = _Phase(message)
     yield phase
     if phase.message is not None:
-        logger.info(f"{phase.message} in {perf_counter() - started:.2f}s.")
+        logger.info(f"{phase.message} in {perf_counter() - started:.2f}s.", stacklevel=3)
 
 
 def _require_bind(session: so.Session, mapper: Any | None = None) -> sa.Engine | sa.Connection:

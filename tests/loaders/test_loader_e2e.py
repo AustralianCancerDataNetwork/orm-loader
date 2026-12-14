@@ -747,6 +747,8 @@ def test_drop_rebuild_logging_shows_merge_phases(sqlite_session, tmp_path, caplo
         for message in messages
     )
     assert any("Index verification/rebuild completed in " in message for message in messages)
+    timed = [r for r in caplog.records if "Merge commit completed in " in r.getMessage()]
+    assert [r.funcName for r in timed] == ["manage_indices"]
 
 
 def test_invalid_index_strategy_raises(sqlite_session, tmp_path):
