@@ -52,6 +52,20 @@ def _session_connection(session: so.Session, table_cls: type[FileTableProtocol])
     return session.connection(bind_arguments={"mapper": table_cls})
 
 
+def _index_names(session: so.Session, table_cls: type[FileTableProtocol]) -> set[str | None]:
+    """Return the names of the indexes that exist on the table in the database.
+
+    The database is inspected afresh on every call, so the result reflects
+    index changes made earlier in the session's transaction.
+    """
+    connection = _session_connection(session, table_cls)
+    schema = physical_schema_of(connection, schema_tag=table_cls.__table__.schema)
+    return {
+        idx["name"]
+        for idx in sa.inspect(connection).get_indexes(table_cls.__tablename__, schema=schema)
+    }
+
+
 class FileLoadableTableInterface(ORMTableBase):
     """
     Mixin for ORM tables that load from files through a staging table.
@@ -101,30 +115,29 @@ class FileLoadableTableInterface(ORMTableBase):
         indices = list(cls.__table__.indexes) if resolved_index_strategy == "drop_rebuild" else []
 
         if indices:
-            connection = _session_connection(session, cls)
-            inspector = sa.inspect(connection)
-            schema = physical_schema_of(connection, schema_tag=cls.__table__.schema)
-            existing_in_db = {
-                idx["name"] for idx in inspector.get_indexes(cls.__tablename__, schema=schema)
-            }
+            existing_in_db = _index_names(session, cls)
             to_drop = [i for i in indices if i.name in existing_in_db]
 
             if to_drop:
-                logger.info(f"Table `{table_name}`: Dropping {len(to_drop)} active indices.")
+                logger.debug(f"Table `{table_name}`: Dropping {len(to_drop)} active indices.")
                 drop_started = perf_counter()
+                connection = _session_connection(session, cls)
                 for idx in to_drop:
                     idx.drop(bind=connection)
-                logger.info(
-                    f"Table `{table_name}`: Finished dropping {len(to_drop)} active indices "
-                    f"in {_format_elapsed(perf_counter() - drop_started)}."
-                )
-                logger.info(f"Table `{table_name}`: Committing after index drop.")
-                commit_started = perf_counter()
-                session.commit()
-                logger.info(
-                    f"Table `{table_name}`: Commit after index drop completed in "
-                    f"{_format_elapsed(perf_counter() - commit_started)}."
-                )
+                remaining = _index_names(session, cls)
+                dropped = [i for i in to_drop if i.name not in remaining]
+                if dropped:
+                    logger.info(
+                        f"Table `{table_name}`: Finished dropping {len(dropped)} active indices "
+                        f"in {_format_elapsed(perf_counter() - drop_started)}."
+                    )
+                    logger.info(f"Table `{table_name}`: Committing after index drop.")
+                    commit_started = perf_counter()
+                    session.commit()
+                    logger.info(
+                        f"Table `{table_name}`: Commit after index drop completed in "
+                        f"{_format_elapsed(perf_counter() - commit_started)}."
+                    )
 
         merge_failed = False
         try:
@@ -182,19 +195,20 @@ class FileLoadableTableInterface(ORMTableBase):
         failed_indices: list[str] = []
         logger.info(f"Table `{table_name}`: Verifying/Rebuilding indices.")
         rebuild_started = perf_counter()
-        connection = _session_connection(session, cls)
-        inspector = sa.inspect(connection)
-        schema = physical_schema_of(connection, schema_tag=cls.__table__.schema)
-        existing_idx_names = {
-            idx["name"] for idx in inspector.get_indexes(table_name, schema=schema)
-        }
+        existing_idx_names = _index_names(session, cls)
 
         for idx in indices:
             if idx.name not in existing_idx_names:
                 try:
-                    logger.info(f"Table `{table_name}`: Restoring missing index: {idx.name}")
+                    logger.debug(f"Table `{table_name}`: Restoring missing index: {idx.name}")
                     create_started = perf_counter()
                     idx.create(bind=_session_connection(session, cls))
+                    if idx.name not in _index_names(session, cls):
+                        logger.debug(
+                            f"Table `{table_name}`: Index {idx.name} not created "
+                            f"(skipped by ddl_if)."
+                        )
+                        continue
                     logger.info(
                         f"Table `{table_name}`: Restored missing index `{idx.name}` in "
                         f"{_format_elapsed(perf_counter() - create_started)}."

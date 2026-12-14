@@ -610,12 +610,13 @@ def test_explicit_drop_rebuild_on_sqlite_restores_index(sqlite_session, sqlite_e
 
 
 def test_drop_rebuild_leaves_an_index_that_opts_out_of_ddl_alone(
-    sqlite_session, sqlite_engine, tmp_path
+    sqlite_session, sqlite_engine, tmp_path, caplog
 ):
     """An index with a false ddl_if is not dropped when present and not created when absent."""
     table = SimpleTable.__table__
     opted_out = sa.Index("ix_test_table_opted_out", table.c.id)
     opted_out.ddl_if(callable_=lambda *args, **kwargs: False)
+    caplog.set_level(logging.DEBUG, logger="orm_loader.tables.loadable_table")
     try:
         csv_path = tmp_path / "test_table.csv"
         pd.DataFrame([{"id": 1, "name": "alpha"}]).to_csv(csv_path, index=False, sep="\t")
@@ -627,17 +628,25 @@ def test_drop_rebuild_leaves_an_index_that_opts_out_of_ddl_alone(
         sqlite_session.commit()
 
         assert not any("ix_test_table_opted_out" in s and "DROP" in s.upper() for s in ddl_log)
+        assert not any("ix_test_table_opted_out" in m for m in caplog.messages if "dropp" in m)
         names = {idx["name"] for idx in sa.inspect(sqlite_engine).get_indexes("test_table")}
         assert names == {"ix_test_table_name", "ix_test_table_opted_out"}
 
         with sqlite_engine.begin() as connection:
             connection.exec_driver_sql("DROP INDEX ix_test_table_opted_out")
         ddl_log.clear()
+        caplog.clear()
         pd.DataFrame([{"id": 2, "name": "beta"}]).to_csv(csv_path, index=False, sep="\t")
         _SimpleTable.load_file(sqlite_session, csv_path, index_strategy="drop_rebuild")
         sqlite_session.commit()
 
         assert not any("ix_test_table_opted_out" in s for s in ddl_log)
+        assert not any(
+            "Restored missing index `ix_test_table_opted_out`" in m for m in caplog.messages
+        )
+        assert any(
+            "ix_test_table_opted_out not created (skipped by ddl_if)" in m for m in caplog.messages
+        )
         inspector = sa.inspect(sqlite_engine)
         inspector.clear_cache()
         assert {idx["name"] for idx in inspector.get_indexes("test_table")} == {
@@ -717,7 +726,6 @@ def test_drop_rebuild_logging_shows_merge_phases(sqlite_session, tmp_path, caplo
 
     messages = [record.getMessage() for record in caplog.records]
 
-    assert any("Dropping 1 active indices." in message for message in messages)
     assert any("Finished dropping 1 active indices in " in message for message in messages)
     assert any("Committing after index drop." in message for message in messages)
     assert any("Commit after index drop completed in " in message for message in messages)
@@ -732,7 +740,6 @@ def test_drop_rebuild_logging_shows_merge_phases(sqlite_session, tmp_path, caplo
     assert any("Merge commit completed in " in message for message in messages)
     assert any("Foreign key checks restored." in message for message in messages)
     assert any("Verifying/Rebuilding indices." in message for message in messages)
-    assert any("Restoring missing index: ix_test_table_name" in message for message in messages)
     assert any("Restored missing index `ix_test_table_name` in " in message for message in messages)
     assert any("Committing restored index `ix_test_table_name`." in message for message in messages)
     assert any(
