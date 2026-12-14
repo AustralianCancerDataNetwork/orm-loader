@@ -10,6 +10,7 @@ and index handling.
 import logging
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter
 from typing import Any
@@ -30,19 +31,41 @@ from .typing import FileTableProtocol
 logger = logging.getLogger(__name__)
 
 
+@dataclass
+class _Phase:
+    """Completion message of a phase run under ``_timed``.
+
+    Attributes
+    ----------
+    message
+        Text logged when the phase completes. Assign a new text to change it
+        or ``None`` to log nothing.
+    """
+
+    message: str | None
+
+
 @contextmanager
-def _timed(message: str) -> Generator[None, None, None]:
-    """Log ``message`` followed by the elapsed seconds when the block completes.
+def _timed(message: str | None) -> Generator[_Phase, None, None]:
+    """Log the phase's message followed by the elapsed seconds when the block completes.
 
     Parameters
     ----------
     message
-        Text logged at INFO level before ``in <seconds>s.``. Nothing is
-        logged when the block raises.
+        Text logged at INFO level before ``in <seconds>s.``. The yielded phase
+        can replace or clear it before the block ends. Nothing is logged when
+        the block raises.
+
+    Yields
+    ------
+    _Phase
+        Handle on the message to log.
     """
     started = perf_counter()
-    yield
-    logger.info(f"{message} in {perf_counter() - started:.2f}s.")
+    phase = _Phase(message)
+    yield phase
+    if phase.message is not None:
+        logger.info(f"{phase.message} in {perf_counter() - started:.2f}s.")
 
 
 def _require_bind(session: so.Session, mapper: Any | None = None) -> sa.Engine | sa.Connection:
@@ -51,6 +74,29 @@ def _require_bind(session: so.Session, mapper: Any | None = None) -> sa.Engine |
         return session.get_bind(mapper=mapper)
     except (InvalidRequestError, UnboundExecutionError) as exc:
         raise RuntimeError("Session is not bound to an engine") from exc
+
+
+def _session_connection(session: so.Session, table_cls: type[FileTableProtocol]) -> sa.Connection:
+    """Return the session's current connection for the engine that hosts *table_cls*.
+
+    The connection is valid only until the session's next commit or rollback. Call this
+    again after each one instead of keeping the result.
+    """
+    return session.connection(bind_arguments={"mapper": table_cls})
+
+
+def _index_names(session: so.Session, table_cls: type[FileTableProtocol]) -> set[str | None]:
+    """Return the names of the indexes that exist on the table in the database.
+
+    The database is inspected afresh on every call, so the result reflects
+    index changes made earlier in the session's transaction.
+    """
+    connection = _session_connection(session, table_cls)
+    schema = physical_schema_of(connection, schema_tag=table_cls.__table__.schema)
+    return {
+        idx["name"]
+        for idx in sa.inspect(connection).get_indexes(table_cls.__tablename__, schema=schema)
+    }
 
 
 class FileLoadableTableInterface(ORMTableBase):
@@ -83,6 +129,9 @@ class FileLoadableTableInterface(ORMTableBase):
         """
         Manage non-primary-key indexes around a staged merge.
 
+        An index that opts out of DDL with ``Index.ddl_if`` is neither dropped nor
+        recreated.
+
         ``index_strategy`` may be ``"auto"``, ``"drop_rebuild"``, or
         ``"keep"``. The backend decides what ``"auto"`` means. At the
         moment SQLite keeps indexes by default, while PostgreSQL drops
@@ -99,24 +148,26 @@ class FileLoadableTableInterface(ORMTableBase):
         indices = list(cls.__table__.indexes) if resolved_index_strategy == "drop_rebuild" else []
 
         if indices:
-            connection = session.connection(bind_arguments={"mapper": cls})
-            inspector = sa.inspect(connection)
-            schema = physical_schema_of(connection, schema_tag=cls.__table__.schema)
-            existing_in_db = {
-                idx["name"] for idx in inspector.get_indexes(cls.__tablename__, schema=schema)
-            }
+            existing_in_db = _index_names(session, cls)
             to_drop = [i for i in indices if i.name in existing_in_db]
 
             if to_drop:
-                logger.info(f"Table `{table_name}`: Dropping {len(to_drop)} active indices.")
-                with _timed(
-                    f"Table `{table_name}`: Finished dropping {len(to_drop)} active indices"
-                ):
+                logger.debug(f"Table `{table_name}`: Dropping {len(to_drop)} active indices.")
+                with _timed(f"Table `{table_name}`: Finished dropping") as phase:
+                    connection = _session_connection(session, cls)
                     for idx in to_drop:
-                        session.execute(sa.schema.DropIndex(idx))
-                logger.info(f"Table `{table_name}`: Committing after index drop.")
-                with _timed(f"Table `{table_name}`: Commit after index drop completed"):
-                    session.commit()
+                        idx.drop(bind=connection)
+                    remaining = _index_names(session, cls)
+                    dropped = [i for i in to_drop if i.name not in remaining]
+                    phase.message = (
+                        f"Table `{table_name}`: Finished dropping {len(dropped)} active indices"
+                        if dropped
+                        else None
+                    )
+                if dropped:
+                    logger.info(f"Table `{table_name}`: Committing after index drop.")
+                    with _timed(f"Table `{table_name}`: Commit after index drop completed"):
+                        session.commit()
 
         merge_failed = False
         try:
@@ -170,19 +221,24 @@ class FileLoadableTableInterface(ORMTableBase):
         failed_indices: list[str] = []
         logger.info(f"Table `{table_name}`: Verifying/Rebuilding indices.")
         with _timed(f"Table `{table_name}`: Index verification/rebuild completed"):
-            connection = session.connection(bind_arguments={"mapper": cls})
-            inspector = sa.inspect(connection)
-            schema = physical_schema_of(connection, schema_tag=cls.__table__.schema)
-            existing_idx_names = {
-                idx["name"] for idx in inspector.get_indexes(table_name, schema=schema)
-            }
+            existing_idx_names = _index_names(session, cls)
 
             for idx in indices:
                 if idx.name not in existing_idx_names:
                     try:
-                        logger.info(f"Table `{table_name}`: Restoring missing index: {idx.name}")
-                        with _timed(f"Table `{table_name}`: Restored missing index `{idx.name}`"):
-                            session.execute(sa.schema.CreateIndex(idx))
+                        logger.debug(f"Table `{table_name}`: Restoring missing index: {idx.name}")
+                        with _timed(
+                            f"Table `{table_name}`: Restored missing index `{idx.name}`"
+                        ) as phase:
+                            idx.create(bind=_session_connection(session, cls))
+                            if idx.name not in _index_names(session, cls):
+                                phase.message = None
+                        if phase.message is None:
+                            logger.debug(
+                                f"Table `{table_name}`: Index {idx.name} not created "
+                                f"(skipped by ddl_if)."
+                            )
+                            continue
                         logger.info(
                             f"Table `{table_name}`: Committing restored index `{idx.name}`."
                         )
