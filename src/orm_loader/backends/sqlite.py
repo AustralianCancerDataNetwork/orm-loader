@@ -141,15 +141,23 @@ class SQLiteBackend(DatabaseBackend):
         *,
         mapper: Any | None = None,
     ) -> None:
-        """Restore ``PRAGMA foreign_keys`` to the state returned by :meth:`disable_fk_check`.
+        """Commit the session, then restore ``PRAGMA foreign_keys`` to *previous_state*.
+
+        A failed commit is rolled back and the pragma is restored before the
+        error propagates.
 
         Raises
         ------
         RuntimeError
             The connection kept the state it had.
         """
-        session.commit()
-        self._set_foreign_keys(session, self._normalize_fk_check_state(previous_state), mapper)
+        try:
+            session.commit()
+        except BaseException:
+            session.rollback()
+            raise
+        finally:
+            self._set_foreign_keys(session, self._normalize_fk_check_state(previous_state), mapper)
 
     def _set_foreign_keys(
         self, session: so.Session, state: Literal["ON", "OFF"], mapper: Any | None

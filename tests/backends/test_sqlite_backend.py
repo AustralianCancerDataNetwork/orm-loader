@@ -7,6 +7,7 @@ import sqlalchemy as sa
 import sqlalchemy.event as sae
 import sqlalchemy.orm as so
 from sqlalchemy.dialects import sqlite as sqlite_dialect
+from sqlalchemy.exc import IntegrityError
 
 from orm_loader.backends import Dialect, SQLiteBackend
 from orm_loader.mappers import MaterializedViewBackend
@@ -221,6 +222,33 @@ def test_relaxed_foreign_keys_restores_enforcement_after_writes_in_the_block(enf
 
     assert _foreign_keys(enforcing_session) == 1
     assert enforcing_session.get(SimpleTable, 1) is not None
+
+
+def test_relaxed_foreign_keys_rolls_back_an_interrupted_block(enforcing_session):
+    enforcing_session.add(SimpleTable(id=1, name="kept"))
+    enforcing_session.commit()
+
+    with pytest.raises(KeyboardInterrupt), SQLiteBackend().relaxed_foreign_keys(enforcing_session):
+        enforcing_session.execute(sa.delete(SimpleTable))
+        raise KeyboardInterrupt
+
+    assert _foreign_keys(enforcing_session) == 1
+    assert enforcing_session.get(SimpleTable, 1) is not None
+
+
+def test_relaxed_foreign_keys_restores_enforcement_when_the_final_commit_fails(enforcing_session):
+    enforcing_session.add(SimpleTable(id=1, name="first"))
+    enforcing_session.commit()
+    enforcing_session.expunge_all()
+
+    with (
+        pytest.raises(IntegrityError),
+        SQLiteBackend().relaxed_foreign_keys(enforcing_session),
+    ):
+        enforcing_session.add(SimpleTable(id=1, name="duplicate"))
+
+    assert _foreign_keys(enforcing_session) == 1
+    assert enforcing_session.get(SimpleTable, 1).name == "first"
 
 
 def test_relaxed_foreign_keys_on_sqlite_logs_the_toggling(sqlite_session, caplog):
