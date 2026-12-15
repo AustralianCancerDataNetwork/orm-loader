@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable, Mapping, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -50,7 +50,7 @@ class SQLiteBackend(DatabaseBackend):
         )
 
     @staticmethod
-    def _normalize_fk_check_state(previous_state: str | int) -> str:
+    def _normalize_fk_check_state(previous_state: str | int) -> Literal["ON", "OFF"]:
         if isinstance(previous_state, int):
             if previous_state == 1:
                 return "ON"
@@ -120,24 +120,18 @@ class SQLiteBackend(DatabaseBackend):
     ) -> str | int | None:
         """Turn ``PRAGMA foreign_keys`` off and return its previous value.
 
-        SQLite ignores the pragma inside an open transaction, so the state is
-        read back and a pragma that did not take effect raises.
-
         Raises
         ------
         RuntimeError
-            The connection kept enforcing foreign keys.
+            The connection kept enforcing foreign keys, or the pragma returned
+            a state that is not an int.
         """
+        session.commit()
         execute_options = {"bind_arguments": {"mapper": mapper}} if mapper is not None else {}
         previous_state = session.execute(text("PRAGMA foreign_keys"), **execute_options).scalar()
         if not isinstance(previous_state, int):
             raise RuntimeError("Expected SQLite FK state to be an int")  # noqa: TRY004 - bad database result
-        session.execute(text("PRAGMA foreign_keys = OFF"), **execute_options)
-        if session.execute(text("PRAGMA foreign_keys"), **execute_options).scalar():
-            raise RuntimeError(
-                "SQLite ignored PRAGMA foreign_keys = OFF because the connection is inside a transaction. "
-                "Commit the session's pending writes before loading."
-            )
+        self._set_foreign_keys(session, "OFF", mapper)
         return previous_state
 
     def restore_fk_check(
@@ -147,9 +141,40 @@ class SQLiteBackend(DatabaseBackend):
         *,
         mapper: Any | None = None,
     ) -> None:
-        safe_state = self._normalize_fk_check_state(previous_state)
+        """Restore ``PRAGMA foreign_keys`` to the state returned by :meth:`disable_fk_check`.
+
+        Raises
+        ------
+        RuntimeError
+            The connection kept the state it had.
+        """
+        session.commit()
+        self._set_foreign_keys(session, self._normalize_fk_check_state(previous_state), mapper)
+
+    def _set_foreign_keys(
+        self, session: so.Session, state: Literal["ON", "OFF"], mapper: Any | None
+    ) -> None:
+        """Set ``PRAGMA foreign_keys`` to *state* ("ON" or "OFF") and verify it.
+
+        Notes
+        -----
+        SQLite ignores the pragma inside an open transaction and the setting
+        belongs to one connection. The caller therefore commits first, so that
+        reading, setting and verifying run in one transaction on one
+        connection.
+
+        Raises
+        ------
+        RuntimeError
+            The connection kept a different state.
+        """
         execute_options = {"bind_arguments": {"mapper": mapper}} if mapper is not None else {}
-        session.execute(text(f"PRAGMA foreign_keys = {safe_state}"), **execute_options)
+        session.execute(text(f"PRAGMA foreign_keys = {state}"), **execute_options)
+        enforced_fks = bool(
+            session.execute(text("PRAGMA foreign_keys"), **execute_options).scalar()
+        )
+        if enforced_fks != (state == "ON"):
+            raise RuntimeError(f"SQLite ignored PRAGMA foreign_keys = {state}")
 
     def _pagination_column(
         self, table_cls: type[FileTableProtocol], staging: sa.Table
