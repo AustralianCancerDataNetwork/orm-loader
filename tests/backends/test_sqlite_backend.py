@@ -7,6 +7,7 @@ import sqlalchemy as sa
 import sqlalchemy.event as sae
 import sqlalchemy.orm as so
 from sqlalchemy.dialects import sqlite as sqlite_dialect
+from sqlalchemy.exc import IntegrityError
 
 from orm_loader.backends import Dialect, SQLiteBackend
 from orm_loader.mappers import MaterializedViewBackend
@@ -23,6 +24,9 @@ class _FakeSession:
     def __init__(self, *scalar_results: int | str) -> None:
         self.statements: list[str] = []
         self.scalar_results = list(scalar_results) or [1]
+
+    def commit(self) -> None:
+        self.statements.append("COMMIT")
 
     def execute(self, statement, **kwargs):
         if hasattr(statement, "compile"):
@@ -96,6 +100,7 @@ def test_sqlite_backend_disable_fk_reads_sets_then_reads_back():
 
     assert previous == 1
     assert sqlite_session.statements == [
+        "COMMIT",
         "PRAGMA foreign_keys",
         "PRAGMA foreign_keys = OFF",
         "PRAGMA foreign_keys",
@@ -105,20 +110,31 @@ def test_sqlite_backend_disable_fk_reads_sets_then_reads_back():
 def test_sqlite_backend_disable_fk_raises_when_the_pragma_is_ignored():
     backend = SQLiteBackend()
 
-    with pytest.raises(RuntimeError, match="inside a transaction"):
+    with pytest.raises(RuntimeError, match="ignored PRAGMA foreign_keys = OFF"):
         backend.disable_fk_check(_sess(_FakeSession(1, 1)))
+
+
+def test_sqlite_backend_restore_fk_raises_when_the_pragma_is_ignored():
+    backend = SQLiteBackend()
+
+    with pytest.raises(RuntimeError, match="ignored PRAGMA foreign_keys = ON"):
+        backend.restore_fk_check(_sess(_FakeSession(0)), 1)
 
 
 def test_sqlite_backend_restore_fk_normalises_int_and_emits():
     backend = SQLiteBackend()
-    sqlite_session = _FakeSession()
+    sqlite_session = _FakeSession(0, 1, 0)
 
     backend.restore_fk_check(_sess(sqlite_session), 1)
     backend.restore_fk_check(_sess(sqlite_session), 0)
 
     assert sqlite_session.statements == [
+        "COMMIT",
         "PRAGMA foreign_keys = ON",
+        "PRAGMA foreign_keys",
+        "COMMIT",
         "PRAGMA foreign_keys = OFF",
+        "PRAGMA foreign_keys",
     ]
 
 
@@ -167,14 +183,18 @@ def test_sqlite_backend_disable_fk_raises_when_pragma_returns_non_int():
 
 def test_sqlite_backend_restore_fk_accepts_string_values():
     backend = SQLiteBackend()
-    sqlite_session = _FakeSession()
+    sqlite_session = _FakeSession(0, 1, 0)
 
     backend.restore_fk_check(_sess(sqlite_session), "ON")
     backend.restore_fk_check(_sess(sqlite_session), "OFF")
 
     assert sqlite_session.statements == [
+        "COMMIT",
         "PRAGMA foreign_keys = ON",
+        "PRAGMA foreign_keys",
+        "COMMIT",
         "PRAGMA foreign_keys = OFF",
+        "PRAGMA foreign_keys",
     ]
 
 
@@ -190,6 +210,42 @@ def test_sqlite_backend_fk_toggle_round_trip(sqlite_session):
     assert previous is not None
     backend.restore_fk_check(sqlite_session, previous)
     assert sqlite_session.execute(sa.text("PRAGMA foreign_keys")).scalar() == 1
+
+
+def test_relaxed_foreign_keys_restores_enforcement_after_writes_in_the_block(enforcing_session):
+    with SQLiteBackend().relaxed_foreign_keys(enforcing_session):
+        enforcing_session.add(SimpleTable(id=1, name="written"))
+        enforcing_session.flush()
+
+    assert _foreign_keys(enforcing_session) == 1
+    assert enforcing_session.get(SimpleTable, 1) is not None
+
+
+def test_relaxed_foreign_keys_rolls_back_an_interrupted_block(enforcing_session):
+    enforcing_session.add(SimpleTable(id=1, name="kept"))
+    enforcing_session.commit()
+
+    with pytest.raises(KeyboardInterrupt), SQLiteBackend().relaxed_foreign_keys(enforcing_session):
+        enforcing_session.execute(sa.delete(SimpleTable))
+        raise KeyboardInterrupt
+
+    assert _foreign_keys(enforcing_session) == 1
+    assert enforcing_session.get(SimpleTable, 1) is not None
+
+
+def test_relaxed_foreign_keys_restores_enforcement_when_the_final_commit_fails(enforcing_session):
+    enforcing_session.add(SimpleTable(id=1, name="first"))
+    enforcing_session.commit()
+    enforcing_session.expunge_all()
+
+    with (
+        pytest.raises(IntegrityError),
+        SQLiteBackend().relaxed_foreign_keys(enforcing_session),
+    ):
+        enforcing_session.add(SimpleTable(id=1, name="duplicate"))
+
+    assert _foreign_keys(enforcing_session) == 1
+    assert enforcing_session.get(SimpleTable, 1).name == "first"
 
 
 def test_relaxed_foreign_keys_on_sqlite_logs_the_toggling(sqlite_session, caplog):
@@ -226,14 +282,16 @@ def test_a_load_relaxes_enforced_foreign_keys_and_restores_them(enforcing_sessio
     assert _foreign_keys(enforcing_session) == 1
 
 
-def test_a_load_on_a_session_with_pending_writes_raises_and_keeps_them(enforcing_session, tmp_path):
+@pytest.mark.parametrize("flush", [True, False])
+def test_a_load_on_a_session_with_pending_writes_commits_them(enforcing_session, tmp_path, flush):
     enforcing_session.add(SimpleTable(id=1, name="pending"))
-    enforcing_session.flush()
+    if flush:
+        enforcing_session.flush()
     path = tmp_path / f"{SimpleTable.__tablename__}.csv"
     path.write_text("id,name\n2,a\n")
     simple = cast("type[FileTableProtocol]", SimpleTable)
 
-    with pytest.raises(RuntimeError, match="inside a transaction"):
-        simple.load_file(enforcing_session, path, staging_schema_tag=None)
+    assert simple.load_file(enforcing_session, path, staging_schema_tag=None) == 1
 
-    assert enforcing_session.get(SimpleTable, 1) is not None
+    assert {row.id for row in enforcing_session.scalars(sa.select(SimpleTable))} == {1, 2}
+    assert _foreign_keys(enforcing_session) == 1
