@@ -1,3 +1,5 @@
+"""The deprecated creation helpers delegate to oa_configurator and warn."""
+
 from __future__ import annotations
 
 import pytest
@@ -5,205 +7,93 @@ import sqlalchemy as sa
 from oa_configurator import (
     CDMDatabaseConfig,
     ConnectionConfig,
-    ResolvedCDMDatabase,
     Resolver,
-    SchemaClaim,
     StackConfig,
 )
 
-from orm_loader.helpers import bootstrap, create_db, create_tables
+from orm_loader.helpers import Base, bootstrap, create_db, create_tables
 
 
-def _resolved(tmp_path, *, split: bool):
-    connections = {
-        "primary": ConnectionConfig(dialect="sqlite", database_name=str(tmp_path / "primary.db")),
-    }
-    vocab_connection = "primary"
-    if split:
-        connections["vocab"] = ConnectionConfig(
-            dialect="sqlite", database_name=str(tmp_path / "vocab.db")
-        )
-        vocab_connection = "vocab"
-    resolver = Resolver(
+def _resolved(tmp_path):
+    return Resolver(
         StackConfig.for_session(
-            connections=connections,
-            databases={
-                "test_cdm": CDMDatabaseConfig(
-                    connection="primary", vocab_connection=vocab_connection
+            connections={
+                "primary": ConnectionConfig(
+                    dialect="sqlite", database_name=str(tmp_path / "primary.db")
                 )
             },
+            databases={"test_cdm": CDMDatabaseConfig(connection="primary")},
         )
-    )
-    return resolver.resolve_database("test_cdm")
+    ).resolve_database("test_cdm")
 
 
-def _engine():
-    return sa.create_engine(
-        "sqlite://",
-        execution_options={"schema_translate_map": {"primary": None, "vocab": None}},
-    )
+_TABLE = sa.Table(
+    "bootstrap_shim_table",
+    Base.metadata,
+    sa.Column("id", sa.Integer, primary_key=True),
+    schema="primary",
+)
 
 
-def test_create_tables_colocated(tmp_path):
-    resolved = _resolved(tmp_path, split=False)
-    metadata = sa.MetaData()
-    primary = sa.Table(
-        "primary_table", metadata, sa.Column("id", sa.Integer, primary_key=True), schema="primary"
-    )
-    vocab = sa.Table(
-        "vocab_table", metadata, sa.Column("id", sa.Integer, primary_key=True), schema="vocab"
-    )
-    engine = _engine()
-
-    with engine.begin() as connection:
-        create_tables(connection, [primary, vocab], resolved=resolved)
-
-    assert sa.inspect(engine).has_table("primary_table")
-    assert sa.inspect(engine).has_table("vocab_table")
-    engine.dispose()
+def _table_names(resolved) -> set[str]:
+    primary, vocab = resolved.create_engines()
+    try:
+        return set(sa.inspect(primary).get_table_names())
+    finally:
+        primary.dispose()
+        if vocab is not primary:
+            vocab.dispose()
 
 
-def test_create_tables_split_drops_cross_database_fk_and_keeps_local_fk(tmp_path):
-    resolved = _resolved(tmp_path, split=True)
-    metadata = sa.MetaData()
-    parent = sa.Table(
-        "parent", metadata, sa.Column("id", sa.Integer, primary_key=True), schema="primary"
-    )
-    child = sa.Table(
-        "child",
-        metadata,
-        sa.Column("id", sa.Integer, primary_key=True),
-        sa.Column("parent_id", sa.Integer, sa.ForeignKey("primary.parent.id")),
-        sa.Column("remote_id", sa.Integer, sa.ForeignKey("vocab.remote.id")),
-        schema="primary",
-    )
-    engine = _engine()
+def test_create_db_warns_and_creates_the_tables(tmp_path):
+    resolved = _resolved(tmp_path)
 
-    with engine.begin() as connection:
-        create_tables(connection, [parent, child], resolved=resolved)
+    with pytest.warns(
+        DeprecationWarning, match=r"oa_configurator.create_db\(\) with Base.metadata"
+    ):
+        create_db(resolved)
 
-    foreign_keys = sa.inspect(engine).get_foreign_keys("child")
-    assert [fk["referred_table"] for fk in foreign_keys] == ["parent"]
-    engine.dispose()
+    assert "bootstrap_shim_table" in _table_names(resolved)
 
 
-def test_create_tables_crossing_subset_resolves_local_fk_to_existing_table(tmp_path):
-    resolved = _resolved(tmp_path, split=True)
-    metadata = sa.MetaData()
-    parent = sa.Table(
-        "local_parent", metadata, sa.Column("id", sa.Integer, primary_key=True), schema="primary"
-    )
-    sa.Table(
-        "remote_parent", metadata, sa.Column("id", sa.Integer, primary_key=True), schema="vocab"
-    )
-    child = sa.Table(
-        "crossing_child",
-        metadata,
-        sa.Column("id", sa.Integer, primary_key=True),
-        sa.Column("parent_id", sa.Integer, sa.ForeignKey("primary.local_parent.id")),
-        sa.Column("remote_id", sa.Integer, sa.ForeignKey("vocab.remote_parent.id")),
-        schema="primary",
-    )
-    engine = _engine()
+def test_bootstrap_warns_and_creates_the_tables(tmp_path):
+    resolved = _resolved(tmp_path)
 
-    with engine.begin() as connection:
-        parent.create(connection)
-        create_tables(connection, [child], resolved=resolved)
+    with pytest.warns(DeprecationWarning, match="oa_configurator.create_db"):
+        bootstrap(resolved, create=True)
 
-    assert sa.inspect(engine).has_table("crossing_child")
-    assert [
-        fk["referred_table"] for fk in sa.inspect(engine).get_foreign_keys("crossing_child")
-    ] == ["local_parent"]
-    engine.dispose()
+    assert "bootstrap_shim_table" in _table_names(resolved)
 
 
-def test_create_tables_rejects_multiple_database_transactions(tmp_path):
-    resolved = _resolved(tmp_path, split=True)
-    metadata = sa.MetaData()
-    primary = sa.Table("primary_table", metadata, sa.Column("id", sa.Integer), schema="primary")
-    vocab = sa.Table("vocab_table", metadata, sa.Column("id", sa.Integer), schema="vocab")
-    engine = _engine()
+def test_bootstrap_without_create_changes_nothing(tmp_path):
+    resolved = _resolved(tmp_path)
+
+    with pytest.warns(DeprecationWarning):
+        bootstrap(resolved, create=False)
+
+    assert "bootstrap_shim_table" not in _table_names(resolved)
+
+
+def test_create_tables_warns_and_creates_the_tables(tmp_path):
+    resolved = _resolved(tmp_path)
+    primary, _ = resolved.create_engines()
 
     with (
-        engine.begin() as connection,
-        pytest.raises(ValueError, match="share one database transaction"),
+        pytest.warns(DeprecationWarning, match="oa_configurator.create_tables"),
+        primary.begin() as connection,
     ):
-        create_tables(connection, [primary, vocab], resolved=resolved)
+        create_tables(connection, [_TABLE], resolved=resolved)
 
-    engine.dispose()
-
-
-def test_create_tables_crossing_path_accepts_non_base_metadata(tmp_path):
-    resolved = _resolved(tmp_path, split=True)
-    metadata = sa.MetaData()
-    external = sa.Table(
-        "external_table",
-        metadata,
-        sa.Column("id", sa.Integer, primary_key=True),
-        sa.Column("remote_id", sa.Integer, sa.ForeignKey("vocab.remote.id")),
-        schema="primary",
-    )
-    engine = _engine()
-
-    with engine.begin() as connection:
-        create_tables(connection, [external], resolved=resolved)
-
-    assert sa.inspect(engine).has_table("external_table")
-    assert sa.inspect(engine).get_foreign_keys("external_table") == []
-    engine.dispose()
-
-
-def test_create_db_rejects_one_bind_for_split_database(tmp_path):
-    resolved = _resolved(tmp_path, split=True)
-    engine = _engine()
-
-    with pytest.raises(ValueError, match="one bind cannot host both databases"):
-        create_db(resolved, bindable=engine)
-
-    engine.dispose()
+    assert "bootstrap_shim_table" in set(sa.inspect(primary).get_table_names())
+    primary.dispose()
 
 
 @pytest.mark.parametrize("entry", [create_db, bootstrap])
-def test_bootstrap_entry_points_require_resolved_database(entry):
-    engine = _engine()
-    with pytest.raises(TypeError, match="requires a ResolvedDatabase"):
+def test_entry_points_require_resolved_database(entry):
+    engine = sa.create_engine("sqlite://")
+    with (
+        pytest.warns(DeprecationWarning),
+        pytest.raises(TypeError, match="requires a ResolvedDatabase"),
+    ):
         entry(engine)
-    engine.dispose()
-
-
-@pytest.mark.duckdb
-@pytest.mark.db_dialect
-def test_create_tables_resolves_a_schema_claims_only_tag_on_duckdb():
-    """A tag claimed only via create_engine(schema_claims=[...]), not present in
-    resolved's own config, must still resolve inside foreign_key_can_span()
-    instead of raising UnregisteredSchemaTagError."""
-    stack = StackConfig.for_session(
-        connections={"main": ConnectionConfig(dialect="duckdb", database_name=":memory:")},
-        databases={
-            "test_cdm": CDMDatabaseConfig(connection="main", cdm_schema="cdm", vocab_schema="vocab")
-        },
-    )
-    resolved = Resolver(stack).resolve_database("test_cdm")
-    assert isinstance(resolved, ResolvedCDMDatabase)
-    engine, _ = resolved.create_engines(
-        schema_claims=[SchemaClaim(schema_tag="custom", physical_schema="cdm")]
-    )
-
-    metadata = sa.MetaData()
-    primary = sa.Table(
-        "primary_table", metadata, sa.Column("id", sa.Integer, primary_key=True), schema="primary"
-    )
-    custom = sa.Table(
-        "custom_table",
-        metadata,
-        sa.Column("id", sa.Integer, primary_key=True),
-        sa.Column("primary_id", sa.Integer, sa.ForeignKey("primary.primary_table.id")),
-        schema="custom",
-    )
-
-    with engine.begin() as connection:
-        create_tables(connection, [primary, custom], resolved=resolved)
-        foreign_keys = sa.inspect(connection).get_foreign_keys("custom_table", schema="cdm")
-
-    assert [fk["referred_table"] for fk in foreign_keys] == ["primary_table"]
     engine.dispose()
