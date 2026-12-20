@@ -4,7 +4,6 @@ from typing import TYPE_CHECKING, cast
 
 import pytest
 import sqlalchemy as sa
-import sqlalchemy.event as sae
 import sqlalchemy.orm as so
 from sqlalchemy.dialects import sqlite as sqlite_dialect
 from sqlalchemy.exc import IntegrityError
@@ -203,7 +202,6 @@ def test_sqlite_backend_restore_fk_accepts_string_values():
 def test_sqlite_backend_fk_toggle_round_trip(sqlite_session):
     backend = SQLiteBackend()
 
-    sqlite_session.execute(sa.text("PRAGMA foreign_keys = ON"))
     assert sqlite_session.execute(sa.text("PRAGMA foreign_keys")).scalar() == 1
 
     previous = backend.disable_fk_check(sqlite_session)
@@ -215,40 +213,43 @@ def test_sqlite_backend_fk_toggle_round_trip(sqlite_session):
 
 
 @pytest.mark.sqlite
-def test_relaxed_foreign_keys_restores_enforcement_after_writes_in_the_block(enforcing_session):
-    with SQLiteBackend().relaxed_foreign_keys(enforcing_session):
-        enforcing_session.add(SimpleTable(id=1, name="written"))
-        enforcing_session.flush()
+@pytest.mark.sqlite
+def test_relaxed_foreign_keys_restores_enforcement_after_writes_in_the_block(sqlite_session):
+    with SQLiteBackend().relaxed_foreign_keys(sqlite_session):
+        sqlite_session.add(SimpleTable(id=1, name="written"))
+        sqlite_session.flush()
 
-    assert _foreign_keys(enforcing_session) == 1
-    assert enforcing_session.get(SimpleTable, 1) is not None
+    assert _foreign_keys(sqlite_session) == 1
+    assert sqlite_session.get(SimpleTable, 1) is not None
 
 
-def test_relaxed_foreign_keys_rolls_back_an_interrupted_block(enforcing_session):
-    enforcing_session.add(SimpleTable(id=1, name="kept"))
-    enforcing_session.commit()
+@pytest.mark.sqlite
+def test_relaxed_foreign_keys_rolls_back_an_interrupted_block(sqlite_session):
+    sqlite_session.add(SimpleTable(id=1, name="kept"))
+    sqlite_session.commit()
 
-    with pytest.raises(KeyboardInterrupt), SQLiteBackend().relaxed_foreign_keys(enforcing_session):
-        enforcing_session.execute(sa.delete(SimpleTable))
+    with pytest.raises(KeyboardInterrupt), SQLiteBackend().relaxed_foreign_keys(sqlite_session):
+        sqlite_session.execute(sa.delete(SimpleTable))
         raise KeyboardInterrupt
 
-    assert _foreign_keys(enforcing_session) == 1
-    assert enforcing_session.get(SimpleTable, 1) is not None
+    assert _foreign_keys(sqlite_session) == 1
+    assert sqlite_session.get(SimpleTable, 1) is not None
 
 
-def test_relaxed_foreign_keys_restores_enforcement_when_the_final_commit_fails(enforcing_session):
-    enforcing_session.add(SimpleTable(id=1, name="first"))
-    enforcing_session.commit()
-    enforcing_session.expunge_all()
+@pytest.mark.sqlite
+def test_relaxed_foreign_keys_restores_enforcement_when_the_final_commit_fails(sqlite_session):
+    sqlite_session.add(SimpleTable(id=1, name="first"))
+    sqlite_session.commit()
+    sqlite_session.expunge_all()
 
     with (
         pytest.raises(IntegrityError),
-        SQLiteBackend().relaxed_foreign_keys(enforcing_session),
+        SQLiteBackend().relaxed_foreign_keys(sqlite_session),
     ):
-        enforcing_session.add(SimpleTable(id=1, name="duplicate"))
+        sqlite_session.add(SimpleTable(id=1, name="duplicate"))
 
-    assert _foreign_keys(enforcing_session) == 1
-    assert enforcing_session.get(SimpleTable, 1).name == "first"
+    assert _foreign_keys(sqlite_session) == 1
+    assert sqlite_session.get(SimpleTable, 1).name == "first"
 
 
 def test_relaxed_foreign_keys_on_sqlite_logs_the_toggling(sqlite_session, caplog):
@@ -262,41 +263,32 @@ def test_relaxed_foreign_keys_on_sqlite_logs_the_toggling(sqlite_session, caplog
     assert "Foreign key checks restored" in caplog.text
 
 
-@pytest.fixture
-def enforcing_session(sqlite_engine):
-    """A session whose connections come up with foreign key enforcement on."""
-    sae.listen(sqlite_engine, "connect", lambda conn, _: conn.execute("PRAGMA foreign_keys = ON"))
-    sqlite_engine.dispose()
-    with so.Session(sqlite_engine) as session:
-        yield session
-
-
 def _foreign_keys(session: so.Session) -> int:
     return session.execute(sa.text("PRAGMA foreign_keys")).scalar_one()
 
 
 @pytest.mark.sqlite
-def test_a_load_relaxes_enforced_foreign_keys_and_restores_them(enforcing_session, tmp_path):
+def test_a_load_relaxes_enforced_foreign_keys_and_restores_them(sqlite_session, tmp_path):
     path = tmp_path / "referencing_child_table.csv"
     path.write_text("id,parent_id\n1,1\n")
     child = cast("type[FileTableProtocol]", ReferencingChildTable)
 
-    assert child.load_file(enforcing_session, path, staging_schema_tag=None) == 1
+    assert child.load_file(sqlite_session, path, staging_schema_tag=None) == 1
 
-    assert _foreign_keys(enforcing_session) == 1
+    assert _foreign_keys(sqlite_session) == 1
 
 
 @pytest.mark.sqlite
 @pytest.mark.parametrize("flush", [True, False])
-def test_a_load_on_a_session_with_pending_writes_commits_them(enforcing_session, tmp_path, flush):
-    enforcing_session.add(SimpleTable(id=1, name="pending"))
+def test_a_load_on_a_session_with_pending_writes_commits_them(sqlite_session, tmp_path, flush):
+    sqlite_session.add(SimpleTable(id=1, name="pending"))
     if flush:
-        enforcing_session.flush()
+        sqlite_session.flush()
     path = tmp_path / f"{SimpleTable.__tablename__}.csv"
     path.write_text("id,name\n2,a\n")
     simple = cast("type[FileTableProtocol]", SimpleTable)
 
-    assert simple.load_file(enforcing_session, path, staging_schema_tag=None) == 1
+    assert simple.load_file(sqlite_session, path, staging_schema_tag=None) == 1
 
-    assert {row.id for row in enforcing_session.scalars(sa.select(SimpleTable))} == {1, 2}
-    assert _foreign_keys(enforcing_session) == 1
+    assert {row.id for row in sqlite_session.scalars(sa.select(SimpleTable))} == {1, 2}
+    assert _foreign_keys(sqlite_session) == 1
