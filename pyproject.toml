@@ -49,10 +49,10 @@ postgres = [
   "psycopg[binary]>=3.2",
 ]
 duckdb = [
-  "duckdb-sqlalchemy>=1.5",
+  "oa-configurator[duckdb]>=2.2.0,<3",
 ]
 dev = [
-    "oa-configurator[postgres,duckdb]>=2.0.0,<3",
+    "oa-configurator[postgres,duckdb]>=2.2.0,<3",
     "pandas>=2.3.3",
     "pytest>=9.0.3",
     "ty==0.0.90",
