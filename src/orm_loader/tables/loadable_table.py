@@ -10,6 +10,7 @@ and index handling.
 import logging
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter
 from typing import Any
@@ -30,9 +31,41 @@ from .typing import FileTableProtocol
 logger = logging.getLogger(__name__)
 
 
-def _format_elapsed(seconds: float) -> str:
-    """Return a compact, human-readable duration for phase logging."""
-    return f"{seconds:.2f}s"
+@dataclass
+class _Phase:
+    """Completion message of a phase run under ``_timed``.
+
+    Attributes
+    ----------
+    message
+        Text logged when the phase completes. Assign a new text to change it
+        or ``None`` to log nothing.
+    """
+
+    message: str | None
+
+
+@contextmanager
+def _timed(message: str | None) -> Generator[_Phase, None, None]:
+    """Log the phase's message followed by the elapsed seconds when the block completes.
+
+    Parameters
+    ----------
+    message
+        Text logged at INFO level before ``in <seconds>s.``. The yielded phase
+        can replace or clear it before the block ends. Nothing is logged when
+        the block raises. The record carries the caller's function and line.
+
+    Yields
+    ------
+    _Phase
+        Handle on the message to log.
+    """
+    started = perf_counter()
+    phase = _Phase(message)
+    yield phase
+    if phase.message is not None:
+        logger.info(f"{phase.message} in {perf_counter() - started:.2f}s.", stacklevel=3)
 
 
 def _require_bind(session: so.Session, mapper: Any | None = None) -> sa.Engine | sa.Connection:
@@ -41,6 +74,29 @@ def _require_bind(session: so.Session, mapper: Any | None = None) -> sa.Engine |
         return session.get_bind(mapper=mapper)
     except (InvalidRequestError, UnboundExecutionError) as exc:
         raise RuntimeError("Session is not bound to an engine") from exc
+
+
+def _session_connection(session: so.Session, table_cls: type[FileTableProtocol]) -> sa.Connection:
+    """Return the session's current connection for the engine that hosts *table_cls*.
+
+    The connection is valid only until the session's next commit or rollback. Call this
+    again after each one instead of keeping the result.
+    """
+    return session.connection(bind_arguments={"mapper": table_cls})
+
+
+def _index_names(session: so.Session, table_cls: type[FileTableProtocol]) -> set[str | None]:
+    """Return the names of the indexes that exist on the table in the database.
+
+    The database is inspected afresh on every call, so the result reflects
+    index changes made earlier in the session's transaction.
+    """
+    connection = _session_connection(session, table_cls)
+    schema = physical_schema_of(connection, schema_tag=table_cls.__table__.schema)
+    return {
+        idx["name"]
+        for idx in sa.inspect(connection).get_indexes(table_cls.__tablename__, schema=schema)
+    }
 
 
 class FileLoadableTableInterface(ORMTableBase):
@@ -73,6 +129,9 @@ class FileLoadableTableInterface(ORMTableBase):
         """
         Manage non-primary-key indexes around a staged merge.
 
+        An index that opts out of DDL with ``Index.ddl_if`` is neither dropped nor
+        recreated.
+
         ``index_strategy`` may be ``"auto"``, ``"drop_rebuild"``, or
         ``"keep"``. The backend decides what ``"auto"`` means. At the
         moment SQLite keeps indexes by default, while PostgreSQL drops
@@ -89,41 +148,33 @@ class FileLoadableTableInterface(ORMTableBase):
         indices = list(cls.__table__.indexes) if resolved_index_strategy == "drop_rebuild" else []
 
         if indices:
-            connection = session.connection(bind_arguments={"mapper": cls})
-            inspector = sa.inspect(connection)
-            schema = physical_schema_of(connection, schema_tag=cls.__table__.schema)
-            existing_in_db = {
-                idx["name"] for idx in inspector.get_indexes(cls.__tablename__, schema=schema)
-            }
+            existing_in_db = _index_names(session, cls)
             to_drop = [i for i in indices if i.name in existing_in_db]
 
             if to_drop:
-                logger.info(f"Table `{table_name}`: Dropping {len(to_drop)} active indices.")
-                drop_started = perf_counter()
-                for idx in to_drop:
-                    session.execute(sa.schema.DropIndex(idx))
-                logger.info(
-                    f"Table `{table_name}`: Finished dropping {len(to_drop)} active indices "
-                    f"in {_format_elapsed(perf_counter() - drop_started)}."
-                )
-                logger.info(f"Table `{table_name}`: Committing after index drop.")
-                commit_started = perf_counter()
-                session.commit()
-                logger.info(
-                    f"Table `{table_name}`: Commit after index drop completed in "
-                    f"{_format_elapsed(perf_counter() - commit_started)}."
-                )
+                logger.debug(f"Table `{table_name}`: Dropping {len(to_drop)} active indices.")
+                with _timed(f"Table `{table_name}`: Finished dropping") as phase:
+                    connection = _session_connection(session, cls)
+                    for idx in to_drop:
+                        idx.drop(bind=connection)
+                    remaining = _index_names(session, cls)
+                    dropped = [i for i in to_drop if i.name not in remaining]
+                    phase.message = (
+                        f"Table `{table_name}`: Finished dropping {len(dropped)} active indices"
+                        if dropped
+                        else None
+                    )
+                if dropped:
+                    logger.info(f"Table `{table_name}`: Committing after index drop.")
+                    with _timed(f"Table `{table_name}`: Commit after index drop completed"):
+                        session.commit()
 
         merge_failed = False
         try:
             yield
             logger.info(f"Table `{table_name}`: Committing merged rows.")
-            commit_started = perf_counter()
-            session.commit()
-            logger.info(
-                f"Table `{table_name}`: Merge commit completed in "
-                f"{_format_elapsed(perf_counter() - commit_started)}."
-            )
+            with _timed(f"Table `{table_name}`: Merge commit completed"):
+                session.commit()
         except Exception as e:
             merge_failed = True
             session.rollback()
@@ -169,43 +220,41 @@ class FileLoadableTableInterface(ORMTableBase):
         table_name = cls.__tablename__
         failed_indices: list[str] = []
         logger.info(f"Table `{table_name}`: Verifying/Rebuilding indices.")
-        rebuild_started = perf_counter()
-        connection = session.connection(bind_arguments={"mapper": cls})
-        inspector = sa.inspect(connection)
-        schema = physical_schema_of(connection, schema_tag=cls.__table__.schema)
-        existing_idx_names = {
-            idx["name"] for idx in inspector.get_indexes(table_name, schema=schema)
-        }
+        with _timed(f"Table `{table_name}`: Index verification/rebuild completed"):
+            existing_idx_names = _index_names(session, cls)
 
-        for idx in indices:
-            if idx.name not in existing_idx_names:
-                try:
-                    logger.info(f"Table `{table_name}`: Restoring missing index: {idx.name}")
-                    create_started = perf_counter()
-                    session.execute(sa.schema.CreateIndex(idx))
-                    logger.info(
-                        f"Table `{table_name}`: Restored missing index `{idx.name}` in "
-                        f"{_format_elapsed(perf_counter() - create_started)}."
+            for idx in indices:
+                if idx.name not in existing_idx_names:
+                    try:
+                        logger.debug(f"Table `{table_name}`: Restoring missing index: {idx.name}")
+                        with _timed(
+                            f"Table `{table_name}`: Restored missing index `{idx.name}`"
+                        ) as phase:
+                            idx.create(bind=_session_connection(session, cls))
+                            if idx.name not in _index_names(session, cls):
+                                phase.message = None
+                        if phase.message is None:
+                            logger.debug(
+                                f"Table `{table_name}`: Index {idx.name} not created "
+                                f"(skipped by ddl_if)."
+                            )
+                            continue
+                        logger.info(
+                            f"Table `{table_name}`: Committing restored index `{idx.name}`."
+                        )
+                        with _timed(
+                            f"Table `{table_name}`: Commit after restoring index `{idx.name}` "
+                            "completed"
+                        ):
+                            session.commit()
+                    except Exception:
+                        session.rollback()
+                        failed_indices.append(str(idx.name))
+                        logger.exception(f"Table `{table_name}`: Failed to restore {idx.name}")
+                else:
+                    logger.debug(
+                        f"Table `{table_name}`: Index {idx.name} already exists on disk. Skipping."
                     )
-                    logger.info(f"Table `{table_name}`: Committing restored index `{idx.name}`.")
-                    commit_started = perf_counter()
-                    session.commit()
-                    logger.info(
-                        f"Table `{table_name}`: Commit after restoring index `{idx.name}` "
-                        f"completed in {_format_elapsed(perf_counter() - commit_started)}."
-                    )
-                except Exception:
-                    session.rollback()
-                    failed_indices.append(str(idx.name))
-                    logger.exception(f"Table `{table_name}`: Failed to restore {idx.name}")
-            else:
-                logger.debug(
-                    f"Table `{table_name}`: Index {idx.name} already exists on disk. Skipping."
-                )
-        logger.info(
-            f"Table `{table_name}`: Index verification/rebuild completed in "
-            f"{_format_elapsed(perf_counter() - rebuild_started)}."
-        )
         return failed_indices
 
     @classmethod
@@ -496,32 +545,24 @@ class FileLoadableTableInterface(ORMTableBase):
 
         if merge_strategy == "replace":
             logger.info(f"Table `{target}`: Merge replace delete phase starting.")
-            delete_started = perf_counter()
-            backend.merge_replace(
-                cls,
-                session,
-                pk_cols,
-                staging,
-                merge_batch_size=merge_batch_size,
-                validate_deferred_fks=validate_deferred_fks,
-            )
-            logger.info(
-                f"Table `{target}`: Merge replace delete phase completed in "
-                f"{_format_elapsed(perf_counter() - delete_started)}."
-            )
+            with _timed(f"Table `{target}`: Merge replace delete phase completed"):
+                backend.merge_replace(
+                    cls,
+                    session,
+                    pk_cols,
+                    staging,
+                    merge_batch_size=merge_batch_size,
+                    validate_deferred_fks=validate_deferred_fks,
+                )
             logger.info(f"Table `{target}`: Merge insert phase starting.")
-            insert_started = perf_counter()
-            backend.merge_insert(
-                cls,
-                session,
-                staging,
-                merge_batch_size=merge_batch_size,
-                validate_deferred_fks=validate_deferred_fks,
-            )
-            logger.info(
-                f"Table `{target}`: Merge insert phase completed in "
-                f"{_format_elapsed(perf_counter() - insert_started)}."
-            )
+            with _timed(f"Table `{target}`: Merge insert phase completed"):
+                backend.merge_insert(
+                    cls,
+                    session,
+                    staging,
+                    merge_batch_size=merge_batch_size,
+                    validate_deferred_fks=validate_deferred_fks,
+                )
         elif merge_strategy == "upsert":
             if not cls._target_has_rows(session=session):
                 logger.info(
@@ -529,32 +570,24 @@ class FileLoadableTableInterface(ORMTableBase):
                     "with `dedupe=True` loads the same rows faster."
                 )
             logger.info(f"Table `{target}`: Merge upsert phase starting.")
-            upsert_started = perf_counter()
-            backend.merge_upsert(
-                cls,
-                session,
-                pk_cols,
-                staging,
-                merge_batch_size=merge_batch_size,
-                validate_deferred_fks=validate_deferred_fks,
-            )
-            logger.info(
-                f"Table `{target}`: Merge upsert phase completed in "
-                f"{_format_elapsed(perf_counter() - upsert_started)}."
-            )
+            with _timed(f"Table `{target}`: Merge upsert phase completed"):
+                backend.merge_upsert(
+                    cls,
+                    session,
+                    pk_cols,
+                    staging,
+                    merge_batch_size=merge_batch_size,
+                    validate_deferred_fks=validate_deferred_fks,
+                )
         elif merge_strategy == "insert":
             logger.info(f"Table `{target}`: Merge insert phase starting.")
-            insert_started = perf_counter()
-            backend.merge_insert(
-                cls,
-                session,
-                staging,
-                merge_batch_size=merge_batch_size,
-                validate_deferred_fks=validate_deferred_fks,
-            )
-            logger.info(
-                f"Table `{target}`: Merge insert phase completed in "
-                f"{_format_elapsed(perf_counter() - insert_started)}."
-            )
+            with _timed(f"Table `{target}`: Merge insert phase completed"):
+                backend.merge_insert(
+                    cls,
+                    session,
+                    staging,
+                    merge_batch_size=merge_batch_size,
+                    validate_deferred_fks=validate_deferred_fks,
+                )
         else:
             raise ValueError(f"Unknown merge strategy '{merge_strategy}'")
