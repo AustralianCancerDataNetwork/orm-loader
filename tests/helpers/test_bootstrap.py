@@ -13,6 +13,8 @@ from oa_configurator import (
 
 from orm_loader.helpers import Base, bootstrap, create_db, create_tables
 
+pytestmark = pytest.mark.sqlite
+
 
 def _resolved(tmp_path):
     return Resolver(
