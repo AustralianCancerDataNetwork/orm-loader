@@ -3,7 +3,22 @@ revision = 5
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.14'",
-    "python_full_version < '3.14'",
+    "python_full_version == '3.13.*'",
+    "python_full_version < '3.13'",
+]
+
+[[package]]
+name = "alembic"
+version = "1.20.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "mako" },
+    { name = "sqlalchemy" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/93/1c/00909e0fbebad2121d916fdcab044cae988146680e9ee4387ba25fef8747/alembic-1.20.1.tar.gz", hash = "sha256:83490def1f723413db5096591f7609ac52544805be93849170088ed04f5a2e0b", size = 2103576, upload-time = "2026-10-22T03:24:35.93Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/11/3c/8740f5b4e1bd57333e4f84265b9b6363da4f7cf70f5622dd1e2fde7a0bd5/alembic-1.20.1-py3-none-any.whl", hash = "sha256:9970712cfb81ea26c8658d378aaa5b8f6ff9146e5bb111d70497c164016cf598", size = 270355, upload-time = "2026-10-22T03:24:37.667Z" },
 ]
 
 [[package]]
@@ -187,7 +202,7 @@ wheels = [
 
 [[package]]
 name = "duckdb-sqlalchemy"
-version = "1.5.6.6"
+version = "2.0.1.6"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "duckdb" },
@@ -195,9 +210,9 @@ dependencies = [
     { name = "pytz" },
     { name = "sqlalchemy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/f8/fe/b2ced0727a5927aa893fae5fe95604ee030310604445a99e93dc237f0e41/duckdb_sqlalchemy-1.5.6.6.tar.gz", hash = "sha256:69fcb6a7a024dd2d49a9eeaebed587898ebdad26396c83a2dd78df7370d93e9b", size = 190836, upload-time = "2026-10-28T08:55:15.774Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ac/f7/e62b7062282946752d3c8ae0e7ec1b75b1bae937f1d0d479a2c485d8b6e9/duckdb_sqlalchemy-2.0.1.6.tar.gz", hash = "sha256:3c987a3742698c4111eece3e7fad5c1c76624cfb13c38aac22ead36d02675424", size = 282394, upload-time = "2026-12-18T09:37:26.749Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/77/74/a0400aee4154a9bf2072eaaf6f35b8f4750d46784cb99063b356b4892951/duckdb_sqlalchemy-1.5.6.6-py3-none-any.whl", hash = "sha256:b4e4547ef3dcf46ea75964d56291d9f33195c3b03c0f3abe76fb7dfdbf5074ca", size = 76990, upload-time = "2026-10-28T08:55:14.278Z" },
+    { url = "https://files.pythonhosted.org/packages/9b/c3/ab7c886e5ddff6ec4fc284ede32cdf4cf5bcfe73980dae0d3557c638ebf5/duckdb_sqlalchemy-2.0.1.6-py3-none-any.whl", hash = "sha256:a910b6b97d9df8f79fa5609cbe60b652fe9830e96f9a393c35f59c0815a772f4", size = 108064, upload-time = "2026-12-18T09:37:25.268Z" },
 ]
 
 [[package]]
@@ -318,6 +333,18 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/ea/98/d6cadf4d5a1c03b2136837a435682418c29fdeb66be137128544cecc5b7a/jsbeautifier-1.15.4.tar.gz", hash = "sha256:5bb18d9efb9331d825735fbc5360ee8f1aac5e52780042803943aa7f854f7592", size = 75257, upload-time = "2025-02-27T17:53:53.252Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/2d/14/1c65fccf8413d5f5c6e8425f84675169654395098000d8bddc4e9d3390e1/jsbeautifier-1.15.4-py3-none-any.whl", hash = "sha256:72f65de312a3f10900d7685557f84cb61a9733c50dcc27271a39f5b0051bf528", size = 94707, upload-time = "2025-02-27T17:53:46.152Z" },
+]
+
+[[package]]
+name = "mako"
+version = "1.4.3"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "markupsafe" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/5a/09/e07c4b5579a79f4b16f8d4f29f6c54514ac787c4ad506b8c4f28a0e6b0bf/mako-1.4.3.tar.gz", hash = "sha256:cd6537fe88d5fec315c55c2f8529bc4ce7a9a352ad7db3eeaa6a66e2dd4ec37a", size = 412799, upload-time = "2026-09-22T20:54:31.509Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/6d/a0/053d6af3e8f871e0073b4a36732d9e65be77a72e5434c31b94f6af78a6bb/mako-1.4.3-py3-none-any.whl", hash = "sha256:723296007c870bfd6b3f0c3230dba7198096e5269297ebf5e4eff9e7ffa39d4f", size = 80164, upload-time = "2026-09-22T20:54:33.128Z" },
 ]
 
 [[package]]
@@ -616,9 +643,10 @@ wheels = [
 
 [[package]]
 name = "oa-configurator"
-version = "2.2.0"
+version = "3.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
+    { name = "alembic" },
     { name = "click" },
     { name = "filelock" },
     { name = "pydantic" },
@@ -628,15 +656,14 @@ dependencies = [
     { name = "typer" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/52/93/df48129f8d22c88b930149cd18030c2034b8a91d403a6ee4072836ab3a1c/oa_configurator-2.2.0.tar.gz", hash = "sha256:41030b54247e5074d1f663b2c6b910885f6d12cb0ca58a9175159efd55119d91", size = 321838, upload-time = "2026-12-07T05:40:35.36Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/03/62/d25393b72bb811265abf01b6835c65f22b9adeab82b841d2fba13dc0f20a/oa_configurator-3.0.0.tar.gz", hash = "sha256:34e91e0e1454e6eb28f2afd0ca762befb2a9592fbe5898258459cea913093b2d", size = 388505, upload-time = "2026-12-20T22:00:45.219Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/01/9f/0d5c7af66cb1dfccf8cb4a6938e25450fb86d0daaf27df783e6cf13d1e7b/oa_configurator-2.2.0-py3-none-any.whl", hash = "sha256:b1e8a27e0fd7e4efba66ec6921588eed5d67bebc6bacd2bb4ab4fd73ddaa07c7", size = 132833, upload-time = "2026-12-07T05:40:33.782Z" },
+    { url = "https://files.pythonhosted.org/packages/66/21/ddd934a404cd6244ab73af0a30068deec18be3a07fa11fe6287b2c632f8d/oa_configurator-3.0.0-py3-none-any.whl", hash = "sha256:e72e326212433c23df8b38165b105c31c9a37927fc61ac9c51c65c4fb7b51a4c", size = 169556, upload-time = "2026-12-20T22:00:44.035Z" },
 ]
 
 [package.optional-dependencies]
 duckdb = [
     { name = "duckdb-sqlalchemy" },
-    { name = "sqlalchemy" },
 ]
 postgres = [
     { name = "psycopg", extra = ["binary"] },
@@ -681,9 +708,9 @@ requires-dist = [
     { name = "mkdocs-material", marker = "extra == 'dev'", specifier = ">=9.7.7" },
     { name = "mkdocs-mermaid2-plugin", marker = "extra == 'dev'" },
     { name = "mkdocstrings-python", marker = "extra == 'dev'", specifier = ">=2.0.1" },
-    { name = "oa-configurator", specifier = ">=2.1.0,<3" },
-    { name = "oa-configurator", extras = ["duckdb"], marker = "extra == 'duckdb'", specifier = ">=2.2.0,<3" },
-    { name = "oa-configurator", extras = ["duckdb", "postgres"], marker = "extra == 'dev'", specifier = ">=2.2.0,<3" },
+    { name = "oa-configurator", specifier = ">=3.0.0,<4" },
+    { name = "oa-configurator", extras = ["duckdb"], marker = "extra == 'duckdb'", specifier = ">=3.0.0,<4" },
+    { name = "oa-configurator", extras = ["duckdb", "postgres"], marker = "extra == 'dev'", specifier = ">=3.0.0,<4" },
     { name = "pandas", marker = "extra == 'dev'", specifier = ">=2.3.3" },
     { name = "psycopg", extras = ["binary"], marker = "extra == 'postgres'", specifier = ">=3.2" },
     { name = "pyarrow", specifier = ">=23.0.1" },
