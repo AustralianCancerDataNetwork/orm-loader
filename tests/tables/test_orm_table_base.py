@@ -36,7 +36,7 @@ def test_table_for_rejects_an_unmapped_class():
     class T(ORMTableBase):
         __tablename__ = "table_for_unmapped"
 
-    with pytest.raises(TypeError, match="not mapped to a table"):
+    with pytest.raises(TypeError, match="not a mapped ORM class"):
         T.table_for()
 
 
@@ -56,5 +56,5 @@ def test_table_for_rejects_a_class_mapped_to_a_join():
 
     registry.map_imperatively(J, sa.join(left, right))
 
-    with pytest.raises(TypeError, match="not mapped to a table"):
+    with pytest.raises(TypeError, match="not in a single table"):
         J.table_for()
