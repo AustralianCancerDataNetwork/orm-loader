@@ -683,9 +683,7 @@ class DatabaseBackend(ABC):
         """Relax foreign key enforcement and return the state to restore.
 
         The default relaxes nothing and returns ``None``, which is right for a
-        backend that enforces its keys regardless. A backend whose database
-        cannot change its key state inside a transaction commits the session
-        first.
+        backend that enforces its keys regardless.
         """
         return None
 
@@ -696,11 +694,7 @@ class DatabaseBackend(ABC):
         *,
         mapper: Any | None = None,
     ) -> None:
-        """Restore the state returned by :meth:`disable_fk_check`.
-
-        A backend whose database cannot change its key state inside a
-        transaction commits the session first.
-        """
+        """Restore the state returned by :meth:`disable_fk_check`."""
 
     def check_replace_feasible(
         self,
