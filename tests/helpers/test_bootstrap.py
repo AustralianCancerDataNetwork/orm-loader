@@ -92,13 +92,41 @@ def test_create_tables_warns_and_creates_the_tables(tmp_path):
     primary.dispose()
 
 
-@pytest.mark.sqlite
 @pytest.mark.parametrize("entry", [create_db, bootstrap])
-def test_entry_points_require_resolved_database(entry):
-    engine = sa.create_engine("sqlite://")
+def test_entry_points_require_resolved_database(entry, sqlite_engine):
     with (
         pytest.warns(DeprecationWarning),
         pytest.raises(TypeError, match="requires a ResolvedDatabase"),
     ):
-        entry(engine)
-    engine.dispose()
+        entry(sqlite_engine)
+
+
+@pytest.mark.postgresql
+def test_create_tables_on_postgresql_leaves_shared_metadata_unchanged(pg_db, monkeypatch):
+    """Without the plugin's own guard, a later SQLite create must still keep every foreign key."""
+    monkeypatch.setattr(sa.MetaData, "create_all", inspect.unwrap(sa.MetaData.create_all))
+    metadata = sa.MetaData()
+    sa.Table(
+        "cycle_a",
+        metadata,
+        sa.Column("id", sa.Integer, primary_key=True),
+        sa.Column("b_id", sa.Integer, sa.ForeignKey("primary.cycle_b.id", name="fk_cycle_a_b")),
+        schema="primary",
+    )
+    sa.Table(
+        "cycle_b",
+        metadata,
+        sa.Column("id", sa.Integer, primary_key=True),
+        sa.Column("a_id", sa.Integer, sa.ForeignKey("primary.cycle_a.id", name="fk_cycle_b_a")),
+        schema="primary",
+    )
+
+    with pytest.warns(DeprecationWarning):
+        create_tables(pg_db.connection, list(metadata.tables.values()), resolved=pg_db.resolved)
+
+    statements: list[str] = []
+    mock_sqlite = sa.create_mock_engine(
+        "sqlite://", lambda sql, *_, **__: statements.append(str(sql.compile(mock_sqlite)))
+    )
+    metadata.create_all(mock_sqlite, checkfirst=False)
+    assert "\n".join(statements).count("FOREIGN KEY") == 2
