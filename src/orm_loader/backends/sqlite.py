@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable, Mapping, Sequence
-from typing import TYPE_CHECKING, Any
+from contextlib import contextmanager, nullcontext
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import pyarrow as pa
 import pyarrow.compute as pc
 import sqlalchemy as sa
 import sqlalchemy.orm as so
-from sqlalchemy import text
+from sqlalchemy import event
 from sqlalchemy.dialects import sqlite as sqlite_dialect
 from sqlalchemy.sql.compiler import IdentifierPreparer
 
@@ -25,6 +26,8 @@ logger = logging.getLogger(__name__)
 
 
 class SQLiteBackend(DatabaseBackend):
+    _PREVIOUS_FOREIGN_KEYS: ClassVar[str] = "orm_loader_previous_foreign_keys"
+
     @staticmethod
     def staging_name_for_table(tablename: str) -> str:
         return f"_staging_{tablename}"
@@ -47,23 +50,6 @@ class SQLiteBackend(DatabaseBackend):
             staging_schema=staging_schema,
             resolved=resolved,
             physical_schemas=physical_schemas,
-        )
-
-    @staticmethod
-    def _normalize_fk_check_state(previous_state: str | int) -> str:
-        if isinstance(previous_state, int):
-            if previous_state == 1:
-                return "ON"
-            if previous_state == 0:
-                return "OFF"
-        elif isinstance(previous_state, str):
-            normalised = previous_state.strip().upper()
-            if normalised in {"1", "ON"}:
-                return "ON"
-            if normalised in {"0", "OFF"}:
-                return "OFF"
-        raise ValueError(
-            f"Invalid SQLite foreign_keys state {previous_state!r}. Expected 0, 1, 'OFF', or 'ON'."
         )
 
     @property
@@ -115,41 +101,101 @@ class SQLiteBackend(DatabaseBackend):
             column = pc.cast(column, pa.string())
         return column.to_pylist()
 
-    def disable_fk_check(
-        self, session: so.Session, *, mapper: Any | None = None
-    ) -> str | int | None:
-        """Turn ``PRAGMA foreign_keys`` off and return its previous value.
+    @staticmethod
+    def _restore_foreign_keys(dbapi_connection: Any, connection_record: Any) -> None:
+        """Give a connection its ``PRAGMA foreign_keys`` state back when it returns to the pool.
 
-        SQLite ignores the pragma inside an open transaction, so the state is
-        read back and a pragma that did not take effect raises.
+        Parameters
+        ----------
+        dbapi_connection
+            The DBAPI connection that was checked in.
+        connection_record
+            Pool record of the connection. Its ``info`` holds the state saved
+            before the connection was relaxed, if it was.
+        """
+        previous = connection_record.info.pop(SQLiteBackend._PREVIOUS_FOREIGN_KEYS, None)
+        if previous is not None:
+            dbapi_connection.execute(f"PRAGMA foreign_keys = {int(previous)}")
+
+    @contextmanager
+    def relaxed_foreign_keys(
+        self,
+        session: so.Session,
+        *,
+        mapper: Any | None = None,
+        no_autoflush: bool = True,
+    ):
+        """
+        Turn ``PRAGMA foreign_keys`` off in every transaction the session opens in the block.
+
+        Notes
+        -----
+        SQLite sets the pragma per connection and ignores it inside an open
+        transaction. After each commit the session returns its connection to
+        the pool and may get a different one for the next transaction. The
+        block therefore works in three steps.
+
+        1. The session's pending writes are committed, so the next
+           transaction starts on a clean connection.
+        2. An ``after_begin`` listener turns foreign keys off on each
+           connection the session begins a transaction on, and saves the
+           previous state on that connection.
+        3. A pool ``checkin`` hook restores the saved state when the
+           connection goes back to the pool.
+
+        Commits inside the block stay relaxed, and no connection reaches the
+        pool relaxed. If the block raises or is interrupted, the session is
+        rolled back. Otherwise it is committed on exit.
+
+        Parameters
+        ----------
+        session
+            Session whose connections the foreign key state belongs to.
+        mapper
+            Mapped class selecting the session's bind, for a session with
+            more than one.
+        no_autoflush
+            Whether to suspend the session's autoflush inside the block.
 
         Raises
         ------
         RuntimeError
-            The connection kept enforcing foreign keys.
+            A connection kept enforcing foreign keys.
         """
-        execute_options = {"bind_arguments": {"mapper": mapper}} if mapper is not None else {}
-        previous_state = session.execute(text("PRAGMA foreign_keys"), **execute_options).scalar()
-        if not isinstance(previous_state, int):
-            raise RuntimeError("Expected SQLite FK state to be an int")  # noqa: TRY004 - bad database result
-        session.execute(text("PRAGMA foreign_keys = OFF"), **execute_options)
-        if session.execute(text("PRAGMA foreign_keys"), **execute_options).scalar():
-            raise RuntimeError(
-                "SQLite ignored PRAGMA foreign_keys = OFF because the connection is inside a transaction. "
-                "Commit the session's pending writes before loading."
-            )
-        return previous_state
+        scope = f"Table `{mapper.__tablename__}`: " if hasattr(mapper, "__tablename__") else ""
+        engine = session.get_bind(mapper=mapper).engine
+        event.listen(engine.pool, "checkin", self._restore_foreign_keys)
 
-    def restore_fk_check(
-        self,
-        session: so.Session,
-        previous_state: str | int,
-        *,
-        mapper: Any | None = None,
-    ) -> None:
-        safe_state = self._normalize_fk_check_state(previous_state)
-        execute_options = {"bind_arguments": {"mapper": mapper}} if mapper is not None else {}
-        session.execute(text(f"PRAGMA foreign_keys = {safe_state}"), **execute_options)
+        def relax(_session: so.Session, _transaction: Any, connection: sa.Connection) -> None:
+            info = connection.connection.info
+            if connection.engine is not engine or self._PREVIOUS_FOREIGN_KEYS in info:
+                return
+            info[self._PREVIOUS_FOREIGN_KEYS] = connection.exec_driver_sql(
+                "PRAGMA foreign_keys"
+            ).scalar_one()
+            connection.exec_driver_sql("PRAGMA foreign_keys = OFF")
+            if connection.exec_driver_sql("PRAGMA foreign_keys").scalar_one():
+                raise RuntimeError("SQLite ignored PRAGMA foreign_keys = OFF")
+
+        session.commit()
+        event.listen(session, "after_begin", relax)
+        try:
+            session.connection(bind_arguments={"mapper": mapper} if mapper is not None else None)
+            logger.info(f"{scope}Foreign key checks disabled.")
+            with session.no_autoflush if no_autoflush else nullcontext():
+                yield
+        except BaseException:
+            session.rollback()
+            raise
+        finally:
+            event.remove(session, "after_begin", relax)
+            try:
+                session.commit()
+            except BaseException:
+                session.rollback()
+                raise
+            finally:
+                logger.info(f"{scope}Foreign key checks restored.")
 
     def _pagination_column(
         self, table_cls: type[FileTableProtocol], staging: sa.Table
