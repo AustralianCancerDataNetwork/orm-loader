@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import inspect
+
 import pytest
 import sqlalchemy as sa
 from oa_configurator import (
@@ -218,9 +220,7 @@ def test_create_tables_resolves_a_schema_claims_only_tag_on_duckdb():
 @pytest.mark.postgresql
 def test_create_tables_on_postgresql_leaves_shared_metadata_unchanged(pg_db, monkeypatch):
     """Without the plugin's own guard, a later SQLite create must still keep every foreign key."""
-    monkeypatch.setattr(
-        sa.MetaData, "create_all", getattr(sa.MetaData.create_all, "__wrapped__", None)
-    )
+    monkeypatch.setattr(sa.MetaData, "create_all", inspect.unwrap(sa.MetaData.create_all))
     metadata = sa.MetaData()
     sa.Table(
         "cycle_a",
