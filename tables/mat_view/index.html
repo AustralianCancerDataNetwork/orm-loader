@@ -1631,18 +1631,12 @@
 <p>The class declaration is the integration point that downstream code can import and reuse. It names the physical view, defines its contents, records materialized-view dependencies, and optionally declares indexes.</p>
 <div class="highlight"><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">RecentObservationMV</span><span class="p">(</span><span class="n">Base</span><span class="p">,</span> <span class="n">MaterializedViewMixin</span><span class="p">):</span>
     <span class="n">__mv_name__</span> <span class="o">=</span> <span class="s2">&quot;mv_recent_observation&quot;</span>
-    <span class="n">__mv_select__</span> <span class="o">=</span> <span class="p">(</span>
-        <span class="n">sa</span><span class="o">.</span><span class="n">select</span><span class="p">(</span>
-            <span class="n">Observation</span><span class="o">.</span><span class="n">observation_id</span><span class="p">,</span>
-            <span class="n">Observation</span><span class="o">.</span><span class="n">person_id</span><span class="p">,</span>
-            <span class="n">Observation</span><span class="o">.</span><span class="n">observation_date</span><span class="p">,</span>
-            <span class="n">Observation</span><span class="o">.</span><span class="n">value_as_number</span><span class="p">,</span>
-        <span class="p">)</span>
-        <span class="o">.</span><span class="n">where</span><span class="p">(</span>
-            <span class="n">Observation</span><span class="o">.</span><span class="n">observation_date</span>
-            <span class="o">&gt;=</span> <span class="n">sa</span><span class="o">.</span><span class="n">func</span><span class="o">.</span><span class="n">current_date</span><span class="p">()</span> <span class="o">-</span> <span class="n">sa</span><span class="o">.</span><span class="n">text</span><span class="p">(</span><span class="s2">&quot;INTERVAL &#39;30 days&#39;&quot;</span><span class="p">)</span>
-        <span class="p">)</span>
-    <span class="p">)</span>
+    <span class="n">__mv_select__</span> <span class="o">=</span> <span class="n">sa</span><span class="o">.</span><span class="n">select</span><span class="p">(</span>
+        <span class="n">Observation</span><span class="o">.</span><span class="n">observation_id</span><span class="p">,</span>
+        <span class="n">Observation</span><span class="o">.</span><span class="n">person_id</span><span class="p">,</span>
+        <span class="n">Observation</span><span class="o">.</span><span class="n">observation_date</span><span class="p">,</span>
+        <span class="n">Observation</span><span class="o">.</span><span class="n">value_as_number</span><span class="p">,</span>
+    <span class="p">)</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">Observation</span><span class="o">.</span><span class="n">observation_date</span> <span class="o">&gt;=</span> <span class="n">sa</span><span class="o">.</span><span class="n">func</span><span class="o">.</span><span class="n">current_date</span><span class="p">()</span> <span class="o">-</span> <span class="n">sa</span><span class="o">.</span><span class="n">text</span><span class="p">(</span><span class="s2">&quot;INTERVAL &#39;30 days&#39;&quot;</span><span class="p">))</span>
     <span class="n">__mv_dependencies__</span> <span class="o">=</span> <span class="p">{</span><span class="s2">&quot;observation&quot;</span><span class="p">}</span>
     <span class="n">__mv_indexes__</span> <span class="o">=</span> <span class="p">(</span>
         <span class="n">MaterializedViewIndex</span><span class="p">(</span>
@@ -1727,11 +1721,13 @@
     <span class="n">__mv_select__</span> <span class="o">=</span> <span class="o">...</span>
     <span class="n">__mv_schema_tag__</span> <span class="o">=</span> <span class="n">Role</span><span class="o">.</span><span class="n">VOCAB</span><span class="o">.</span><span class="n">value</span>  <span class="c1"># resolves via the connection&#39;s vocab schema</span>
 
+
 <span class="c1"># Uses __mv_schema_tag__ (&quot;primary&quot; by default) via the connection&#39;s own schema_translate_map.</span>
 <span class="n">RecentObservationMV</span><span class="o">.</span><span class="n">create_mv</span><span class="p">(</span><span class="n">engine</span><span class="p">)</span>
 
 <span class="c1"># Override for one call.</span>
 <span class="n">RecentObservationMV</span><span class="o">.</span><span class="n">create_mv</span><span class="p">(</span><span class="n">engine</span><span class="p">,</span> <span class="n">schema_tag</span><span class="o">=</span><span class="n">Role</span><span class="o">.</span><span class="n">VOCAB</span><span class="o">.</span><span class="n">value</span><span class="p">)</span>
+
 
 <span class="c1"># Declaratively mapped: the mapped table&#39;s own schema is authoritative, no</span>
 <span class="c1"># __mv_schema_tag__ needed (or consulted) at all.</span>
@@ -1871,11 +1867,10 @@ Query like a normal mapped class:</p>
 
 
 <h3 id="orm_loader.mappers.MaterializedViewMixin.__mv_dependencies__" class="doc doc-heading">
-            <code class="highlight language-python"><span class="n">__mv_dependencies__</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span></code>
+            <code class="highlight language-python"><span class="n">__mv_dependencies__</span> <span class="o">=</span> <span class="nb">frozenset</span><span class="p">()</span></code>
 
   <span class="doc doc-labels">
       <small class="doc doc-label doc-label-class-attribute"><code>class-attribute</code></small>
-      <small class="doc doc-label doc-label-instance-attribute"><code>instance-attribute</code></small>
   </span>
 
 <a href="#orm_loader.mappers.MaterializedViewMixin.__mv_dependencies__" class="headerlink" title="Permanent link">&para;</a></h3>
@@ -2010,7 +2005,7 @@ Query like a normal mapped class:</p>
     <div class="doc doc-contents ">
 
         <p>Effective schema_tag for one lifecycle call.
-A declratively mapped class's own mapped table's schema is authoritative, 
+A declratively mapped class's own mapped table's schema is authoritative,
 overriding any <code>__mv_schema_tag__</code>.</p>
 
 

@@ -1522,9 +1522,11 @@ infrastructure</strong> for SQLAlchemy ORM models.</p>
 
 <span class="n">Base</span> <span class="o">=</span> <span class="n">declarative_base</span><span class="p">()</span>
 
+
 <span class="k">class</span><span class="w"> </span><span class="nc">Person</span><span class="p">(</span><span class="n">ORMTableBase</span><span class="p">,</span> <span class="n">Base</span><span class="p">):</span>
     <span class="n">__tablename__</span> <span class="o">=</span> <span class="s2">&quot;person&quot;</span>
     <span class="c1"># columns omitted for brevity</span>
+
 
 <span class="k">class</span><span class="w"> </span><span class="nc">VisitOccurrence</span><span class="p">(</span><span class="n">ORMTableBase</span><span class="p">,</span> <span class="n">Base</span><span class="p">):</span>
     <span class="n">__tablename__</span> <span class="o">=</span> <span class="s2">&quot;visit_occurrence&quot;</span>
@@ -1534,10 +1536,7 @@ infrastructure</strong> for SQLAlchemy ORM models.</p>
 <p>The registry is the coordination object that holds models and specs.</p>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">orm_loader.registry</span><span class="w"> </span><span class="kn">import</span> <span class="n">ModelRegistry</span>
 
-<span class="n">registry</span> <span class="o">=</span> <span class="n">ModelRegistry</span><span class="p">(</span>
-    <span class="n">model_version</span><span class="o">=</span><span class="s2">&quot;5.4&quot;</span><span class="p">,</span>
-    <span class="n">model_name</span><span class="o">=</span><span class="s2">&quot;OMOP&quot;</span>
-<span class="p">)</span>
+<span class="n">registry</span> <span class="o">=</span> <span class="n">ModelRegistry</span><span class="p">(</span><span class="n">model_version</span><span class="o">=</span><span class="s2">&quot;5.4&quot;</span><span class="p">,</span> <span class="n">model_name</span><span class="o">=</span><span class="s2">&quot;OMOP&quot;</span><span class="p">)</span>
 </code></pre></div>
 <h2 id="3-load-specifications">3. Load Specifications<a class="headerlink" href="#3-load-specifications" title="Permanent link">&para;</a></h2>
 <p>Specifications are loaded from CSV resources:</p>
@@ -1558,10 +1557,12 @@ At this point, the registry knows:</p>
 </ul>
 <h2 id="4-register-orm-models">4. Register ORM models<a class="headerlink" href="#4-register-orm-models" title="Permanent link">&para;</a></h2>
 <p>Models can be registered explicitly:</p>
-<div class="highlight"><pre><span></span><code><span class="n">registry</span><span class="o">.</span><span class="n">register_models</span><span class="p">([</span>
-    <span class="n">Person</span><span class="p">,</span>
-    <span class="n">VisitOccurrence</span><span class="p">,</span>
-<span class="p">])</span>
+<div class="highlight"><pre><span></span><code><span class="n">registry</span><span class="o">.</span><span class="n">register_models</span><span class="p">(</span>
+    <span class="p">[</span>
+        <span class="n">Person</span><span class="p">,</span>
+        <span class="n">VisitOccurrence</span><span class="p">,</span>
+    <span class="p">]</span>
+<span class="p">)</span>
 </code></pre></div>
 <p>Or discovered automatically from a package:</p>
 <div class="highlight"><pre><span></span><code><span class="n">registry</span><span class="o">.</span><span class="n">discover_models</span><span class="p">(</span><span class="s2">&quot;my_project.models&quot;</span><span class="p">)</span>

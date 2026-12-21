@@ -1627,6 +1627,8 @@ omitted.</p>
     <div class="doc doc-contents ">
 
         <p>Manage non-primary-key indexes around a staged merge.</p>
+<p>An index that opts out of DDL with <code>Index.ddl_if</code> is neither dropped nor
+recreated.</p>
 <p><code>index_strategy</code> may be <code>"auto"</code>, <code>"drop_rebuild"</code>, or
 <code>"keep"</code>. The backend decides what <code>"auto"</code> means. At the
 moment SQLite keeps indexes by default, while PostgreSQL drops

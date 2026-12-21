@@ -2280,8 +2280,8 @@ this fraction of rows read when it is a float between 0 and 1.</p>
     <span class="k">def</span><span class="w"> </span><span class="nf">arrow_type</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">sa_type</span><span class="p">):</span>
         <span class="k">return</span> <span class="n">pa</span><span class="o">.</span><span class="n">int64</span><span class="p">()</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">parse</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">cleaned</span><span class="p">,</span> <span class="n">sa_type</span><span class="p">):</span>
-        <span class="o">...</span>  <span class="c1"># return Interpretation(values, invalid)</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">parse</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">cleaned</span><span class="p">,</span> <span class="n">sa_type</span><span class="p">):</span> <span class="o">...</span>  <span class="c1"># return Interpretation(values, invalid)</span>
+
 
 <span class="n">policy</span> <span class="o">=</span> <span class="n">ConversionPolicy</span><span class="p">(</span><span class="n">handlers</span><span class="o">=</span><span class="p">{</span><span class="n">MyHexType</span><span class="p">:</span> <span class="n">HexHandler</span><span class="p">()})</span>
 </code></pre></div>

@@ -1355,9 +1355,9 @@ context required for validators and runners.</p>
 - providing model descriptors for validation</p>
 <p>Load table and field specifications from CSV files (currently only OMOP format supported).
 TODO: support generalised specification formats via LinkML or similar.</p>
-<p>Register ORM model classes and compare against specifications to confirm accurate and 
+<p>Register ORM model classes and compare against specifications to confirm accurate and
 complete implementation.</p>
-<p>Model-specific constraints can be created to extend context-specific validation such 
+<p>Model-specific constraints can be created to extend context-specific validation such
 as OMOP domain constraints, value set adherence, etc.</p>
 <p>Validation logic itself is implemented elsewhere and consumes the
 registry as contextual input.</p>
@@ -1429,7 +1429,7 @@ registry as contextual input.</p>
                 <code>model_name</code>
             </td>
             <td>
-                  <code><span title="typing.Optional">Optional</span>[<span title="str">str</span>]</code>
+                  <code><span title="str">str</span> | None</code>
             </td>
             <td>
               <div class="doc-md-description">
