@@ -13,11 +13,11 @@ from oa_configurator import (
     ResolvedCDMDatabase,
     Resolver,
     StackConfig,
+    create_tables,
 )
 
 from orm_loader.backends import Dialect, DuckDBBackend, staging_schema_claim
 from orm_loader.backends.base import DeferredForeignKeyViolationError
-from orm_loader.helpers.bootstrap import create_tables
 from orm_loader.mappers import MaterializedViewBackend
 from tests.models import (
     Base,
