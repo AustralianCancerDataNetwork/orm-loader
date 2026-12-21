@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import inspect
+
 import pytest
 import sqlalchemy as sa
 from oa_configurator import (
@@ -90,6 +92,7 @@ def test_create_tables_warns_and_creates_the_tables(tmp_path):
     primary.dispose()
 
 
+@pytest.mark.sqlite
 @pytest.mark.parametrize("entry", [create_db, bootstrap])
 def test_entry_points_require_resolved_database(entry):
     engine = sa.create_engine("sqlite://")

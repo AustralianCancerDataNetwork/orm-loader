@@ -885,8 +885,11 @@ class DatabaseBackend(ABC):
 
         A backend that cannot relax its keys leaves them enforced, so rows
         must be inserted parents first. The session is rolled back when the
-        block raises. A backend that cannot relax the keys it is able to
-        relax raises before the block starts, with the session untouched.
+        block raises or is interrupted. A backend that cannot relax the keys it is able to
+        relax raises before the block starts. One whose database cannot
+        change its key state inside a transaction commits the session's
+        pending writes before relaxing the keys and again before restoring
+        them.
 
         Parameters
         ----------
@@ -908,7 +911,7 @@ class DatabaseBackend(ABC):
                     yield
             else:
                 yield
-        except Exception:
+        except BaseException:
             session.rollback()
             raise
         finally:
